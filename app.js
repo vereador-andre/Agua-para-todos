@@ -13,7 +13,7 @@ const state = {
   vehicles: [],
   resetRequests: [],
   filteredReportData: [],
-  filters: { category: null, searchTerm: "" }
+  filters: { category: null, searchTerm: "", communityFilter: "" }
 };
 
 let unsubscribes = [];
@@ -28,7 +28,24 @@ try {
   secondaryAuth = getAuth(secondaryApp);
 } catch (e) {}
 
-/* HIGIENIZAÇÃO DE TEXTO E MÁSCARAS */
+/* ORDENAÇÃO ALFABÉTICA E HIGIENIZAÇÃO */
+function sortAlpha(arr, field) {
+  return [...arr].sort((a, b) => {
+    const valA = String(a[field] || "").trim();
+    const valB = String(b[field] || "").trim();
+    return valA.localeCompare(valB, "pt-BR", { sensitivity: "base" });
+  });
+}
+
+function getUniqueCommunities() {
+  const set = new Set();
+  state.households.forEach(h => {
+    const comm = sanitizeText(h.community || "").trim();
+    if (comm) set.add(comm);
+  });
+  return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
+}
+
 function sanitizeText(str = "") {
   return String(str)
     .normalize("NFD")
@@ -460,10 +477,10 @@ function downloadFullBackupFile() {
       veiculos: state.vehicles.length,
       entregas: state.deliveries.length
     },
-    familias: state.households,
-    motoristas: state.drivers,
-    veiculos: state.vehicles,
-    entregas: state.deliveries
+    familias: sortAlpha(state.households, "name"),
+    motoristas: sortAlpha(state.drivers, "name"),
+    veiculos: sortAlpha(state.vehicles, "plate"),
+    entregas: sortAlpha(state.deliveries, "recipientName")
   };
 
   const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: "application/json;charset=utf-8;" });
@@ -476,36 +493,36 @@ function downloadFullBackupFile() {
 }
 
 /* =========================================================
-   PAINEL DO ADMINISTRADOR (EM TEMPO REAL)
+   PAINEL DO ADMINISTRADOR (EM TEMPO REAL + ORDEM ALFABÉTICA)
 ========================================================= */
 function initAdminListeners() {
   const unsubF = onSnapshot(collection(db, "households"), snapF => {
-    state.households = snapF.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.households = sortAlpha(snapF.docs.map(d => ({ id: d.id, ...d.data() })), "name");
     renderAdminDashboard();
   });
   unsubscribes.push(unsubF);
 
   const unsubD = onSnapshot(query(collection(db, "deliveries"), limit(500)), snapD => {
-    state.deliveries = snapD.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.deliveries = sortAlpha(snapD.docs.map(d => ({ id: d.id, ...d.data() })), "recipientName");
     renderAdminDashboard();
     checkAndRunDailyBackup();
   });
   unsubscribes.push(unsubD);
 
   const unsubM = onSnapshot(query(collection(db, "users"), where("role", "==", "driver")), snapM => {
-    state.drivers = snapM.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.drivers = sortAlpha(snapM.docs.map(d => ({ id: d.id, ...d.data() })), "name");
     renderAdminDashboard();
   });
   unsubscribes.push(unsubM);
 
   const unsubV = onSnapshot(collection(db, "vehicles"), snapV => {
-    state.vehicles = snapV.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.vehicles = sortAlpha(snapV.docs.map(d => ({ id: d.id, ...d.data() })), "plate");
     renderAdminDashboard();
   });
   unsubscribes.push(unsubV);
 
   const unsubR = onSnapshot(query(collection(db, "password_resets"), where("status", "==", "pending")), snapR => {
-    state.resetRequests = snapR.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.resetRequests = sortAlpha(snapR.docs.map(d => ({ id: d.id, ...d.data() })), "userName");
     renderAdminDashboard();
   });
   unsubscribes.push(unsubR);
@@ -529,6 +546,8 @@ function renderAdminDashboard() {
     </div>
   ` : '';
 
+  const communitiesList = getUniqueCommunities();
+
   $("adminPanel").innerHTML = `
     ${resetAlertHtml}
 
@@ -536,7 +555,7 @@ function renderAdminDashboard() {
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
         <div>
           <h2 style="font-size: 18px; font-weight: 800; color: var(--text-title);">Visão Geral do Programa</h2>
-          <p class="small">Areia Branca/RN • Sincronizado em tempo real</p>
+          <p class="small">Areia Branca/RN • Sincronizado em tempo real (Ordem Alfabética)</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="secondary small" id="btnBackupNow" title="Baixar cópia completa de segurança">💾 Backup Completo</button>
@@ -583,8 +602,15 @@ function renderAdminDashboard() {
       </div>
 
       <div id="filterOptionsContainer" class="hidden" style="background: #f8fafc; padding: 14px; border-radius: 14px; border: 1px solid var(--border); margin-bottom: 14px;">
-        <label id="searchLabel">Digite para filtrar:</label>
-        <input id="searchInput" type="text" placeholder="Digite o nome, placa ou comunidade..." style="margin-bottom:0;">
+        <div id="communityFilterBox" class="hidden" style="margin-bottom: 10px;">
+          <label style="font-size:11px; margin-bottom:4px;">Filtrar por Comunidade:</label>
+          <select id="communityFilterSelect" style="margin-bottom:0;">
+            <option value="">Todas as Comunidades (${communitiesList.length})</option>
+            ${communitiesList.map(c => `<option value="${esc(c)}" ${state.filters.communityFilter === c ? 'selected' : ''}>📍 ${esc(c)}</option>`).join("")}
+          </select>
+        </div>
+        <label id="searchLabel" style="font-size:11px; margin-bottom:4px;">Pesquisar por nome:</label>
+        <input id="searchInput" type="text" value="${esc(state.filters.searchTerm)}" placeholder="Digite o nome, placa ou comunidade..." style="margin-bottom:0;">
       </div>
 
       <div id="dynamicRecords" class="records-grid">
@@ -614,11 +640,19 @@ function renderAdminDashboard() {
       const cat = e.currentTarget.dataset.cat;
       state.filters.category = cat;
       state.filters.searchTerm = "";
+      state.filters.communityFilter = "";
       
       $("filterOptionsContainer").classList.remove("hidden");
+      if (cat === "familias") {
+        $("communityFilterBox").classList.remove("hidden");
+        $("communityFilterSelect").value = "";
+      } else {
+        $("communityFilterBox").classList.add("hidden");
+      }
+
       const sInput = $("searchInput");
       sInput.value = "";
-      sInput.placeholder = cat === "familias" ? "Digite o nome da família ou comunidade..." :
+      sInput.placeholder = cat === "familias" ? "Digite o nome da família ou endereço..." :
                            cat === "motoristas" ? "Digite o nome do motorista..." :
                            cat === "veiculos" ? "Digite a placa ou modelo do veículo..." :
                            "Digite o nome do morador ou motorista...";
@@ -631,7 +665,19 @@ function renderAdminDashboard() {
     const activeBtn = document.querySelector(`.filter-tab-btn[data-cat="${state.filters.category}"]`);
     if (activeBtn) activeBtn.classList.add("active");
     $("filterOptionsContainer").classList.remove("hidden");
+    if (state.filters.category === "familias") {
+      $("communityFilterBox").classList.remove("hidden");
+    } else {
+      $("communityFilterBox").classList.add("hidden");
+    }
     renderDynamicRecords();
+  }
+
+  if ($("communityFilterSelect")) {
+    $("communityFilterSelect").onchange = (e) => {
+      state.filters.communityFilter = e.target.value;
+      renderDynamicRecords();
+    };
   }
 
   $("searchInput").oninput = (e) => {
@@ -646,6 +692,9 @@ function renderAdminDashboard() {
 function showAdvancedReportModal() {
   const todayStr = new Date().toISOString().split("T")[0];
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
+
+  const sortedDrivers = sortAlpha(state.drivers, "name");
+  const sortedHouseholds = sortAlpha(state.households, "name");
 
   openModal(`
     <div>
@@ -665,13 +714,13 @@ function showAdvancedReportModal() {
         <label class="small"><b>Motorista:</b> 
           <select id="repDriver" style="margin-bottom:0;">
             <option value="">Todos os Motoristas</option>
-            ${state.drivers.map(d => `<option value="${esc(d.name)}">${esc(d.name)}</option>`).join("")}
+            ${sortedDrivers.map(d => `<option value="${esc(d.name)}">${esc(d.name)}</option>`).join("")}
           </select>
         </label>
         <label class="small"><b>Família:</b> 
           <select id="repHousehold" style="margin-bottom:0;">
             <option value="">Todas as Famílias</option>
-            ${state.households.map(h => `<option value="${esc(h.name)}">${esc(h.name)} (${esc(h.community)})</option>`).join("")}
+            ${sortedHouseholds.map(h => `<option value="${esc(h.name)}">${esc(h.name)} (${esc(h.community)})</option>`).join("")}
           </select>
         </label>
       </div>
@@ -715,14 +764,17 @@ function showAdvancedReportModal() {
     const selDriver = $("repDriver").value;
     const selHousehold = $("repHousehold").value;
 
-    const filtered = state.deliveries.filter(d => {
-      const dDate = d.scheduledDate || "";
-      if (start && dDate < start) return false;
-      if (end && dDate > end) return false;
-      if (selDriver && d.driverName !== selDriver) return false;
-      if (selHousehold && d.recipientName !== selHousehold) return false;
-      return true;
-    });
+    const filtered = sortAlpha(
+      state.deliveries.filter(d => {
+        const dDate = d.scheduledDate || "";
+        if (start && dDate < start) return false;
+        if (end && dDate > end) return false;
+        if (selDriver && d.driverName !== selDriver) return false;
+        if (selHousehold && d.recipientName !== selHousehold) return false;
+        return true;
+      }),
+      "recipientName"
+    );
 
     state.filteredReportData = filtered;
 
@@ -807,7 +859,7 @@ function showAdvancedReportModal() {
         <div class="header">
           <div>
             <h1>RELATÓRIO DE AUDITORIA E ABASTECIMENTO — ÁGUA PARA TODOS</h1>
-            <p>Município de Areia Branca/RN • Controle Logístico e Transparência</p>
+            <p>Município de Areia Branca/RN • Controle Logístico e Transparência (Ordem Alfabética)</p>
           </div>
           <div style="text-align:right;">
             <strong>Emissão:</strong> ${new Date().toLocaleString("pt-BR")}
@@ -879,20 +931,6 @@ function showAdvancedReportModal() {
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
         <meta charset="UTF-8">
-        <!--[if gte mso 9]>
-        <xml>
-          <x:ExcelWorkbook>
-            <x:ExcelWorksheets>
-              <x:ExcelWorksheet>
-                <x:Name>Relatorio Entregas</x:Name>
-                <x:WorksheetOptions>
-                  <x:DisplayGridlines/>
-                </x:WorksheetOptions>
-              </x:ExcelWorksheet>
-            </x:ExcelWorksheets>
-          </x:ExcelWorkbook>
-        </xml>
-        <![endif]-->
         <style>
           table { border-collapse: collapse; font-family: Calibri, Arial, sans-serif; font-size: 11pt; }
           .title { font-size: 14pt; font-weight: bold; background-color: #0c4a6e; color: #ffffff; height: 32px; }
@@ -966,15 +1004,16 @@ function showAdvancedReportModal() {
     a.href = url;
     a.download = `Relatorio_Agua_Para_Todos_${todayStr}.xls`;
     a.click();
-    toast("📊 Planilha Excel (.xls) formatada e com filtros exportada!");
+    toast("📊 Planilha Excel (.xls) formatada e em ordem alfabética exportada!");
   };
 }
 
 function showResetRequestsModal() {
+  const sortedResets = sortAlpha(state.resetRequests, "userName");
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 14px;">🔑 Solicitações de Redefinição de Senha</h2>
     <div style="max-height: 65vh; overflow-y: auto;">
-      ${state.resetRequests.map(r => `
+      ${sortedResets.map(r => `
         <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:10px;">
           <b style="color:var(--text-title);">${esc(r.userName)}</b>
           <span class="pill scheduled">${r.role === 'driver' ? 'Motorista' : 'Família'}</span>
@@ -1003,15 +1042,41 @@ function renderDynamicRecords() {
   if (!container) return;
   container.innerHTML = "";
 
-  const { category, searchTerm } = state.filters;
+  const { category, searchTerm, communityFilter } = state.filters;
   if (!category) return;
 
   let count = 0;
 
   if (category === "familias") {
-    state.households
-      .filter(h => !searchTerm || sanitizeText(h.name).includes(searchTerm) || sanitizeText(h.community).includes(searchTerm))
-      .forEach(h => {
+    const filteredHouseholds = sortAlpha(
+      state.households.filter(h => {
+        const comm = sanitizeText(h.community || "").trim();
+        if (communityFilter && comm !== communityFilter) return false;
+        if (searchTerm && !sanitizeText(h.name).includes(searchTerm) && !sanitizeText(h.address || "").includes(searchTerm) && !comm.includes(searchTerm)) {
+          return false;
+        }
+        return true;
+      }),
+      "name"
+    );
+
+    // Agrupar famílias por comunidade em ordem alfabética
+    const groupedByComm = {};
+    filteredHouseholds.forEach(h => {
+      const comm = sanitizeText(h.community || "SEM COMUNIDADE").trim();
+      if (!groupedByComm[comm]) groupedByComm[comm] = [];
+      groupedByComm[comm].push(h);
+    });
+
+    const sortedCommunities = Object.keys(groupedByComm).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
+
+    sortedCommunities.forEach(comm => {
+      const headerEl = document.createElement("div");
+      headerEl.style.cssText = "grid-column: 1/-1; background: #e0f2fe; color: #0c4a6e; padding: 8px 12px; border-radius: 10px; font-weight: 800; font-size: 13px; border-left: 4px solid var(--primary); margin-top: 6px;";
+      headerEl.innerHTML = `📍 COMUNIDADE: ${esc(comm)} (${groupedByComm[comm].length} ${groupedByComm[comm].length === 1 ? 'família' : 'famílias'})`;
+      container.appendChild(headerEl);
+
+      groupedByComm[comm].forEach(h => {
         count++;
         const el = document.createElement("div");
         el.className = "record-card";
@@ -1034,88 +1099,92 @@ function renderDynamicRecords() {
         };
         container.appendChild(el);
       });
+    });
   } else if (category === "motoristas") {
-    state.drivers
-      .filter(d => !searchTerm || sanitizeText(d.name).includes(searchTerm))
-      .forEach(m => {
-        count++;
-        const el = document.createElement("div");
-        el.className = "record-card";
-        el.style.borderColor = "#bae6fd";
-        el.innerHTML = `
-          <div class="record-header"><div class="record-title">👤 ${esc(m.name)}</div><span class="pill scheduled">Ativo</span></div>
-          <p class="small"><b>Telefone:</b> ${esc(m.phone || '—')}</p>
-          <p class="small"><b>Veículo:</b> ${esc(m.vehiclePlate || 'Nenhum')}</p>
-          <div style="display: flex; gap: 6px; margin-top: 12px;">
-            <button class="secondary small" data-edit-mot="${m.id}">✏️ Alterar</button>
-            <button class="danger small" data-del-mot="${m.id}">🗑️ Excluir</button>
-          </div>
-        `;
-        el.querySelector("[data-edit-mot]").onclick = () => showDriverForm(m.id, m);
-        el.querySelector("[data-del-mot]").onclick = () => {
-          confirmSecureDelete(`o motorista ${m.name}`, async () => {
-            await deleteDoc(doc(db, "users", m.id));
-            toast("Motorista excluído!");
-          });
-        };
-        container.appendChild(el);
-      });
+    sortAlpha(
+      state.drivers.filter(d => !searchTerm || sanitizeText(d.name).includes(searchTerm)),
+      "name"
+    ).forEach(m => {
+      count++;
+      const el = document.createElement("div");
+      el.className = "record-card";
+      el.style.borderColor = "#bae6fd";
+      el.innerHTML = `
+        <div class="record-header"><div class="record-title">👤 ${esc(m.name)}</div><span class="pill scheduled">Ativo</span></div>
+        <p class="small"><b>Telefone:</b> ${esc(m.phone || '—')}</p>
+        <p class="small"><b>Veículo:</b> ${esc(m.vehiclePlate || 'Nenhum')}</p>
+        <div style="display: flex; gap: 6px; margin-top: 12px;">
+          <button class="secondary small" data-edit-mot="${m.id}">✏️ Alterar</button>
+          <button class="danger small" data-del-mot="${m.id}">🗑️ Excluir</button>
+        </div>
+      `;
+      el.querySelector("[data-edit-mot]").onclick = () => showDriverForm(m.id, m);
+      el.querySelector("[data-del-mot]").onclick = () => {
+        confirmSecureDelete(`o motorista ${m.name}`, async () => {
+          await deleteDoc(doc(db, "users", m.id));
+          toast("Motorista excluído!");
+        });
+      };
+      container.appendChild(el);
+    });
   } else if (category === "veiculos") {
-    state.vehicles
-      .filter(v => !searchTerm || sanitizeText(v.plate).includes(searchTerm) || sanitizeText(v.model).includes(searchTerm))
-      .forEach(v => {
-        count++;
-        const el = document.createElement("div");
-        el.className = "record-card";
-        el.style.borderColor = "#cbd5e1";
-        el.innerHTML = `
-          <div class="record-header"><div class="record-title">🚛 ${esc(v.plate)}</div><span class="pill scheduled">${v.capacity || 15000} L</span></div>
-          <p class="small"><b>Modelo:</b> ${esc(v.model)}</p>
-          <p class="small"><b>Motorista:</b> ${esc(v.driverName || 'Nenhum')}</p>
-          <div style="display: flex; gap: 6px; margin-top: 12px;">
-            <button class="secondary small" data-edit-vei="${v.id}">✏️ Alterar</button>
-            <button class="danger small" data-del-vei="${v.id}">🗑️ Excluir</button>
-          </div>
-        `;
-        el.querySelector("[data-edit-vei]").onclick = () => showVehicleForm(v.id, v);
-        el.querySelector("[data-del-vei]").onclick = () => {
-          confirmSecureDelete(`o veículo ${v.plate}`, async () => {
-            await deleteDoc(doc(db, "vehicles", v.id));
-            toast("Veículo excluído!");
-          });
-        };
-        container.appendChild(el);
-      });
+    sortAlpha(
+      state.vehicles.filter(v => !searchTerm || sanitizeText(v.plate).includes(searchTerm) || sanitizeText(v.model).includes(searchTerm)),
+      "plate"
+    ).forEach(v => {
+      count++;
+      const el = document.createElement("div");
+      el.className = "record-card";
+      el.style.borderColor = "#cbd5e1";
+      el.innerHTML = `
+        <div class="record-header"><div class="record-title">🚛 ${esc(v.plate)}</div><span class="pill scheduled">${v.capacity || 15000} L</span></div>
+        <p class="small"><b>Modelo:</b> ${esc(v.model)}</p>
+        <p class="small"><b>Motorista:</b> ${esc(v.driverName || 'Nenhum')}</p>
+        <div style="display: flex; gap: 6px; margin-top: 12px;">
+          <button class="secondary small" data-edit-vei="${v.id}">✏️ Alterar</button>
+          <button class="danger small" data-del-vei="${v.id}">🗑️ Excluir</button>
+        </div>
+      `;
+      el.querySelector("[data-edit-vei]").onclick = () => showVehicleForm(v.id, v);
+      el.querySelector("[data-del-vei]").onclick = () => {
+        confirmSecureDelete(`o veículo ${v.plate}`, async () => {
+          await deleteDoc(doc(db, "vehicles", v.id));
+          toast("Veículo excluído!");
+        });
+      };
+      container.appendChild(el);
+    });
   } else if (category === "entregas") {
-    state.deliveries
-      .filter(d => !searchTerm || sanitizeText(d.recipientName).includes(searchTerm) || sanitizeText(d.driverName).includes(searchTerm))
-      .forEach(d => {
-        count++;
-        const st = translateStatus(d.status);
+    sortAlpha(
+      state.deliveries.filter(d => !searchTerm || sanitizeText(d.recipientName).includes(searchTerm) || sanitizeText(d.driverName).includes(searchTerm)),
+      "recipientName"
+    ).forEach(d => {
+      count++;
+      const st = translateStatus(d.status);
 
-        const el = document.createElement("div");
-        el.className = "record-card";
-        el.style.borderColor = d.status === "completed" ? "#a7f3d0" : d.status === "disputed" ? "#fca5a5" : "#fef08a";
-        el.innerHTML = `
-          <div class="record-header"><div class="record-title">🌊 ${esc(d.recipientName)}</div><span class="pill ${st.class}">${st.text}</span></div>
-          <p class="small"><b>Data:</b> ${dateOnly(d.scheduledDate)} · <b>Volume:</b> ${d.plannedLiters} L</p>
-          <p class="small"><b>Motorista:</b> ${esc(d.driverName || '—')} · <b>Veículo:</b> ${esc(d.vehiclePlate || '—')}</p>
-          ${d.pin ? `<p class="small" style="color:var(--primary); font-weight:700; margin-top:2px;">PIN: ${d.pin}</p>` : ''}
-          ${d.disputeReason ? `<p class="small" style="color:var(--danger); font-weight:700;">❌ Contestação: ${esc(d.disputeReason)}</p>` : ''}
-          <div style="display: flex; gap: 6px; margin-top: 12px;">
-            <button class="secondary small" data-edit-del="${d.id}">✏️ Alterar</button>
-            <button class="danger small" data-del-del="${d.id}">🗑️ Excluir</button>
-          </div>
-        `;
-        el.querySelector("[data-edit-del]").onclick = () => showDeliveryForm(d.id, d);
-        el.querySelector("[data-del-del]").onclick = () => {
-          confirmSecureDelete(`a entrega para ${d.recipientName}`, async () => {
-            await deleteDoc(doc(db, "deliveries", d.id));
-            toast("Entrega excluída!");
-          });
-        };
-        container.appendChild(el);
-      });
+      const el = document.createElement("div");
+      el.className = "record-card";
+      el.style.borderColor = d.status === "completed" ? "#a7f3d0" : d.status === "disputed" ? "#fca5a5" : "#fef08a";
+      el.innerHTML = `
+        <div class="record-header"><div class="record-title">🌊 ${esc(d.recipientName)}</div><span class="pill ${st.class}">${st.text}</span></div>
+        <p class="small"><b>Data:</b> ${dateOnly(d.scheduledDate)} · <b>Volume:</b> ${d.plannedLiters} L</p>
+        <p class="small"><b>Motorista:</b> ${esc(d.driverName || '—')} · <b>Veículo:</b> ${esc(d.vehiclePlate || '—')}</p>
+        ${d.pin ? `<p class="small" style="color:var(--primary); font-weight:700; margin-top:2px;">PIN: ${d.pin}</p>` : ''}
+        ${d.disputeReason ? `<p class="small" style="color:var(--danger); font-weight:700;">❌ Contestação: ${esc(d.disputeReason)}</p>` : ''}
+        <div style="display: flex; gap: 6px; margin-top: 12px;">
+          <button class="secondary small" data-edit-del="${d.id}">✏️ Alterar</button>
+          <button class="danger small" data-del-del="${d.id}">🗑️ Excluir</button>
+        </div>
+      `;
+      el.querySelector("[data-edit-del]").onclick = () => showDeliveryForm(d.id, d);
+      el.querySelector("[data-del-del]").onclick = () => {
+        confirmSecureDelete(`a entrega para ${d.recipientName}`, async () => {
+          await deleteDoc(doc(db, "deliveries", d.id));
+          toast("Entrega excluída!");
+        });
+      };
+      container.appendChild(el);
+    });
   }
 
   if (count === 0) {
@@ -1127,18 +1196,32 @@ function showCategoryModal(type) {
   let title = "", html = "";
 
   if (type === "familias") {
-    title = "🏡 Famílias Cadastradas";
-    html = state.households.map(h => `
-      <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:10px;">
-        <b style="color:var(--text-title);">${esc(h.name)}</b>
-        <p class="small"><b>Telefone:</b> ${esc(h.phone)} · <b>Comunidade:</b> ${esc(h.community)}</p>
-        <p class="small"><b>Endereço:</b> ${esc(h.address || '—')}</p>
-        <p class="small"><b>Cisterna:</b> ${h.defaultLiters || 5000} L</p>
+    title = "🏡 Famílias Cadastradas por Comunidade";
+    const sorted = sortAlpha(state.households, "name");
+    const grouped = {};
+    sorted.forEach(h => {
+      const c = sanitizeText(h.community || "SEM COMUNIDADE").trim();
+      if (!grouped[c]) grouped[c] = [];
+      grouped[c].push(h);
+    });
+    const comms = Object.keys(grouped).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
+
+    html = comms.map(c => `
+      <div style="background:#e0f2fe; color:#0c4a6e; padding:6px 10px; border-radius:8px; font-weight:800; font-size:12px; margin: 10px 0 6px;">
+        📍 ${esc(c)} (${grouped[c].length})
       </div>
+      ${grouped[c].map(h => `
+        <div style="background:#f8fafc; border:1px solid var(--border); padding:10px; border-radius:10px; margin-bottom:8px;">
+          <b style="color:var(--text-title);">${esc(h.name)}</b>
+          <p class="small"><b>Telefone:</b> ${esc(h.phone)}</p>
+          <p class="small"><b>Endereço:</b> ${esc(h.address || '—')}</p>
+          <p class="small"><b>Cisterna:</b> ${h.defaultLiters || 5000} L</p>
+        </div>
+      `).join("")}
     `).join("") || "<p class='small'>Nenhuma família cadastrada.</p>";
   } else if (type === "motoristas") {
-    title = "👤 Motoristas Cadastrados";
-    html = state.drivers.map(m => `
+    title = "👤 Motoristas Cadastrados (Ordem Alfabética)";
+    html = sortAlpha(state.drivers, "name").map(m => `
       <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:10px;">
         <b style="color:var(--text-title);">${esc(m.name)}</b>
         <p class="small"><b>Telefone/WhatsApp:</b> ${esc(m.phone)}</p>
@@ -1146,8 +1229,8 @@ function showCategoryModal(type) {
       </div>
     `).join("") || "<p class='small'>Nenhum motorista cadastrado.</p>";
   } else if (type === "veiculos") {
-    title = "🚛 Veículos Cadastrados";
-    html = state.vehicles.map(v => `
+    title = "🚛 Veículos Cadastrados (Ordem Alfabética)";
+    html = sortAlpha(state.vehicles, "plate").map(v => `
       <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:10px;">
         <b style="color:var(--text-title);">${esc(v.plate)}</b>
         <p class="small"><b>Modelo:</b> ${esc(v.model)} · <b>Capacidade:</b> ${v.capacity} L</p>
@@ -1155,8 +1238,8 @@ function showCategoryModal(type) {
       </div>
     `).join("") || "<p class='small'>Nenhum veículo cadastrado.</p>";
   } else if (type === "entregas") {
-    title = "🌊 Lista Geral de Entregas";
-    html = state.deliveries.map(d => {
+    title = "🌊 Lista Geral de Entregas (Ordem Alfabética)";
+    html = sortAlpha(state.deliveries, "recipientName").map(d => {
       const st = translateStatus(d.status);
       return `
         <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:10px;">
@@ -1176,6 +1259,10 @@ function showCategoryModal(type) {
 }
 
 function showHouseholdForm(editId = null, data = null) {
+  const communities = getUniqueCommunities();
+  const currentComm = sanitizeText(data?.community || "").trim();
+  const isExistingComm = communities.includes(currentComm);
+
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">🏡 ${editId ? 'Editar' : 'Cadastrar'} Família</h2>
     <form id="hForm">
@@ -1184,7 +1271,21 @@ function showHouseholdForm(editId = null, data = null) {
 
       <label>Telefone / WhatsApp (Login) <input id="hPhone" type="tel" value="${data?.phone || ''}" placeholder="(84) 99999-9999" required></label>
       <label>Senha ${editId ? '(6 dígitos para criar/alterar acesso)' : 'Inicial (6 dígitos)'} <input id="hPassword" type="password" maxlength="6" placeholder="123456" ${editId ? '' : 'required'}></label>
-      <label>Comunidade <input id="hComm" value="${data?.community || ''}" required></label>
+      
+      <label>Comunidade (Selecione ou cadastre nova)
+        <select id="hCommSelect" required>
+          <option value="">Selecione a comunidade...</option>
+          ${communities.map(c => `<option value="${esc(c)}" ${currentComm === c ? 'selected' : ''}>📍 ${esc(c)}</option>`).join("")}
+          <option value="__NEW__" ${!isExistingComm && currentComm ? 'selected' : ''}>➕ Digitar Nova Comunidade...</option>
+        </select>
+      </label>
+
+      <div id="newCommBox" class="${(!isExistingComm && currentComm) || communities.length === 0 ? '' : 'hidden'}">
+        <label style="color:var(--primary);">Nome da Nova Comunidade (será salvo na lista)
+          <input id="hCommNew" value="${!isExistingComm ? currentComm : ''}" placeholder="EX: PONTA DO MEL">
+        </label>
+      </div>
+
       <label>Endereço / Ponto de Referência <input id="hAddr" value="${data?.address || ''}" required></label>
       <label>Volume Cisterna (Litros) <input id="hLit" type="number" value="${data?.defaultLiters || 5000}" required></label>
       <div style="display: flex; gap: 10px; margin-top: 14px;">
@@ -1195,16 +1296,34 @@ function showHouseholdForm(editId = null, data = null) {
   `);
 
   attachUppercaseNoAccent($("hName"));
-  attachUppercaseNoAccent($("hComm"));
+  attachUppercaseNoAccent($("hCommNew"));
   attachUppercaseNoAccent($("hAddr"));
   applyPhoneMask($("hPhone"));
+
+  if (communities.length === 0) {
+    $("hCommSelect").value = "__NEW__";
+    $("newCommBox").classList.remove("hidden");
+    $("hCommNew").required = true;
+  }
+
+  $("hCommSelect").onchange = e => {
+    if (e.target.value === "__NEW__") {
+      $("newCommBox").classList.remove("hidden");
+      $("hCommNew").required = true;
+      $("hCommNew").focus();
+    } else {
+      $("newCommBox").classList.add("hidden");
+      $("hCommNew").required = false;
+      $("hCommNew").value = "";
+    }
+  };
 
   $("hName").oninput = (e) => {
     attachUppercaseNoAccent(e.target);
     const val = e.target.value.trim();
     const box = $("hNameSuggestions");
     if (val.length > 0) {
-      const matches = state.households.filter(h => h.name.startsWith(val));
+      const matches = sortAlpha(state.households.filter(h => h.name.startsWith(val)), "name");
       if (matches.length > 0) {
         box.classList.remove("hidden");
         box.innerHTML = matches.map(m => `<div class="live-suggestion-item">🏡 ${esc(m.name)} (${esc(m.community)})</div>`).join("");
@@ -1216,22 +1335,43 @@ function showHouseholdForm(editId = null, data = null) {
 
   $("hForm").onsubmit = async e => {
     e.preventDefault();
+    const name = sanitizeText($("hName").value.trim());
     const phone = $("hPhone").value.trim();
     const cleanPhone = normalizePhone(phone);
     const pass = $("hPassword").value.trim();
+    const address = sanitizeText($("hAddr").value.trim());
+
+    let community = $("hCommSelect").value;
+    if (community === "__NEW__") {
+      community = sanitizeText($("hCommNew").value.trim());
+    }
+    if (!community) {
+      return alert("Informe ou selecione a comunidade.");
+    }
 
     if (pass && (pass.length !== 6 || !/^\d+$/.test(pass))) {
       return alert("A senha deve conter exatamente 6 números.");
     }
 
-    const exists = state.households.some(h => normalizePhone(h.phone) === cleanPhone && h.id !== editId);
-    if (exists) return alert("Já existe uma família cadastrada com este telefone!");
+    // Trava 1: Telefone duplicado
+    const existsPhone = state.households.some(h => normalizePhone(h.phone) === cleanPhone && h.id !== editId);
+    if (existsPhone) return alert("⚠️ Já existe uma família cadastrada com este telefone!");
+
+    // Trava 2: Mesmo Nome e Mesmo Endereço duplicados
+    const existsNameAndAddr = state.households.some(h => 
+      h.id !== editId &&
+      sanitizeText(h.name || "").trim() === name &&
+      sanitizeText(h.address || "").trim() === address
+    );
+    if (existsNameAndAddr) {
+      return alert("⚠️ Cadastro bloqueado! Já existe uma pessoa com este mesmo Nome e Endereço cadastrada no sistema.");
+    }
 
     const payload = {
-      name: $("hName").value.trim(),
+      name,
       phone,
-      community: $("hComm").value.trim(),
-      address: $("hAddr").value.trim(),
+      community,
+      address,
       defaultLiters: Number($("hLit").value)
     };
 
@@ -1258,7 +1398,7 @@ function showHouseholdForm(editId = null, data = null) {
         }
         const ref = await addDoc(collection(db, "households"), { ...payload, recipientUid: uid, active: true, createdAt: serverTimestamp() });
         await setDoc(doc(db, "users", uid), { name: payload.name, phone, authEmail, role: "recipient", active: true, householdId: ref.id, createdAt: serverTimestamp() });
-        toast("Família cadastrada com sucesso!");
+        toast("Família cadastrada e comunidade salva na lista!");
       }
       closeModal();
     } catch(err) { alert("Erro ao salvar: " + err.message); }
@@ -1266,6 +1406,7 @@ function showHouseholdForm(editId = null, data = null) {
 }
 
 function showDriverForm(editId = null, data = null) {
+  const sortedVehicles = sortAlpha(state.vehicles, "plate");
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">👤 ${editId ? 'Editar' : 'Cadastrar'} Motorista</h2>
     <form id="mForm">
@@ -1277,7 +1418,7 @@ function showDriverForm(editId = null, data = null) {
       <label>Vincular Veículo (Placa) 
         <select id="mVei">
           <option value="">Nenhum veículo vinculado</option>
-          ${state.vehicles.map(v => `<option value="${esc(v.plate)}" ${data?.vehiclePlate === v.plate ? 'selected' : ''}>${esc(v.plate)} - ${esc(v.model)}</option>`).join("")}
+          ${sortedVehicles.map(v => `<option value="${esc(v.plate)}" ${data?.vehiclePlate === v.plate ? 'selected' : ''}>${esc(v.plate)} - ${esc(v.model)}</option>`).join("")}
         </select>
       </label>
       <div style="display: flex; gap: 10px; margin-top: 14px;">
@@ -1295,7 +1436,7 @@ function showDriverForm(editId = null, data = null) {
     const val = e.target.value.trim();
     const box = $("mNameSuggestions");
     if (val.length > 0) {
-      const matches = state.drivers.filter(d => d.name.startsWith(val));
+      const matches = sortAlpha(state.drivers.filter(d => d.name.startsWith(val)), "name");
       if (matches.length > 0) {
         box.classList.remove("hidden");
         box.innerHTML = matches.map(m => `<div class="live-suggestion-item">👤 ${esc(m.name)}</div>`).join("");
@@ -1307,6 +1448,7 @@ function showDriverForm(editId = null, data = null) {
 
   $("mForm").onsubmit = async e => {
     e.preventDefault();
+    const name = sanitizeText($("mName").value.trim());
     const phone = $("mPhone").value.trim();
     const cleanPhone = normalizePhone(phone);
     const pass = $("mPass").value.trim();
@@ -1315,11 +1457,14 @@ function showDriverForm(editId = null, data = null) {
       return alert("A senha deve conter exatamente 6 números.");
     }
 
-    const exists = state.drivers.some(d => normalizePhone(d.phone) === cleanPhone && d.id !== editId);
-    if (exists) return alert("Já existe um motorista cadastrado com este telefone!");
+    const existsPhone = state.drivers.some(d => normalizePhone(d.phone) === cleanPhone && d.id !== editId);
+    if (existsPhone) return alert("⚠️ Já existe um motorista cadastrado com este telefone!");
+
+    const existsName = state.drivers.some(d => sanitizeText(d.name || "").trim() === name && d.id !== editId);
+    if (existsName) return alert("⚠️ Já existe um motorista cadastrado com este mesmo nome!");
 
     const payload = {
-      name: $("mName").value.trim(),
+      name,
       phone,
       vehiclePlate: $("mVei").value || ""
     };
@@ -1347,6 +1492,7 @@ function showDriverForm(editId = null, data = null) {
 }
 
 function showVehicleForm(editId = null, data = null) {
+  const sortedDrivers = sortAlpha(state.drivers, "name");
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">🚛 ${editId ? 'Editar' : 'Cadastrar'} Veículo</h2>
     <form id="vForm">
@@ -1358,7 +1504,7 @@ function showVehicleForm(editId = null, data = null) {
       <label>Vincular Motorista 
         <select id="vMot">
           <option value="">Nenhum motorista vinculado</option>
-          ${state.drivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}
+          ${sortedDrivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}
         </select>
       </label>
       <div style="display: flex; gap: 10px; margin-top: 14px;">
@@ -1376,7 +1522,7 @@ function showVehicleForm(editId = null, data = null) {
     const val = e.target.value.trim();
     const box = $("vPlateSuggestions");
     if (val.length > 0) {
-      const matches = state.vehicles.filter(v => v.plate.startsWith(val));
+      const matches = sortAlpha(state.vehicles.filter(v => v.plate.startsWith(val)), "plate");
       if (matches.length > 0) {
         box.classList.remove("hidden");
         box.innerHTML = matches.map(m => `<div class="live-suggestion-item">🚛 ${esc(m.plate)} - ${esc(m.model)}</div>`).join("");
@@ -1391,7 +1537,7 @@ function showVehicleForm(editId = null, data = null) {
     const plate = $("vPlate").value.trim().toUpperCase();
 
     const exists = state.vehicles.some(v => v.plate === plate && v.id !== editId);
-    if (exists) return alert("Já existe um veículo cadastrado com esta placa!");
+    if (exists) return alert("⚠️ Já existe um veículo cadastrado com esta placa!");
 
     const payload = {
       plate,
@@ -1414,12 +1560,16 @@ function showVehicleForm(editId = null, data = null) {
 }
 
 function showDeliveryForm(editId = null, data = null) {
+  const sortedHouseholds = sortAlpha(state.households, "name");
+  const sortedDrivers = sortAlpha(state.drivers, "name");
+  const sortedVehicles = sortAlpha(state.vehicles, "plate");
+
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">🌊 ${editId ? 'Editar' : 'Programar'} Entrega</h2>
     <form id="dForm">
-      <label>Família <select id="sFam" required><option value="">Selecione...</option>${state.households.map(h => `<option value="${h.id}" ${data?.householdId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)}</option>`).join("")}</select></label>
-      <label>Motorista <select id="sMot" required><option value="">Selecione...</option>${state.drivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}</select></label>
-      <label>Veículo <select id="sVei" required><option value="">Selecione...</option>${state.vehicles.map(v => `<option value="${esc(v.plate)}" ${data?.vehiclePlate === v.plate ? 'selected' : ''}>${esc(v.plate)}</option>`).join("")}</select></label>
+      <label>Família <select id="sFam" required><option value="">Selecione...</option>${sortedHouseholds.map(h => `<option value="${h.id}" ${data?.householdId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)}</option>`).join("")}</select></label>
+      <label>Motorista <select id="sMot" required><option value="">Selecione...</option>${sortedDrivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}</select></label>
+      <label>Veículo <select id="sVei" required><option value="">Selecione...</option>${sortedVehicles.map(v => `<option value="${esc(v.plate)}" ${data?.vehiclePlate === v.plate ? 'selected' : ''}>${esc(v.plate)}</option>`).join("")}</select></label>
       <label>Data Prevista <input id="sDate" type="date" value="${data?.scheduledDate || ''}" required></label>
       <label>Volume (Litros) <input id="sLit" type="number" value="${data?.plannedLiters || 5000}" required></label>
       <div style="display: flex; gap: 10px; margin-top: 14px;">
@@ -1466,12 +1616,12 @@ function showDeliveryForm(editId = null, data = null) {
 }
 
 /* =========================================================
-   PAINEL DO MOTORISTA (EM TEMPO REAL)
+   PAINEL DO MOTORISTA (EM TEMPO REAL + ORDEM ALFABÉTICA)
 ========================================================= */
 function initDriverListeners() {
   const q = query(collection(db, "deliveries"), where("driverName", "==", state.profile.name));
   const unsub = onSnapshot(q, snap => {
-    const deliveries = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const deliveries = sortAlpha(snap.docs.map(d => ({ id: d.id, ...d.data() })), "recipientName");
     renderDriverDashboard(deliveries);
   });
   unsubscribes.push(unsub);
@@ -1481,7 +1631,7 @@ function renderDriverDashboard(deliveries) {
   if (!state.profile || state.profile.role !== "driver") return;
   $("driverPanel").innerHTML = `
     <div class="card">
-      <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">👤 Minhas Entregas e Operações</h2>
+      <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">👤 Minhas Entregas e Operações (Ordem Alfabética)</h2>
       <div id="dList" class="records-grid"></div>
     </div>
   `;
@@ -1724,7 +1874,12 @@ async function initRecipientListeners() {
   }
 
   const unsub = onSnapshot(qDeliveries, snap => {
-    renderRecipientDeliveries(snap.docs);
+    const sortedDocs = [...snap.docs].sort((a, b) => {
+      const dateA = a.data().scheduledDate || "";
+      const dateB = b.data().scheduledDate || "";
+      return dateA.localeCompare(dateB);
+    });
+    renderRecipientDeliveries(sortedDocs);
   });
   unsubscribes.push(unsub);
 }
