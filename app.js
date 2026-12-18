@@ -46,6 +46,24 @@ function getUniqueCommunities() {
   return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
 }
 
+function getLastCompletedDeliveryDate(householdId) {
+  const completed = state.deliveries.filter(d => d.householdId === householdId && d.status === "completed");
+  if (completed.length === 0) return null;
+
+  const toTimestamp = d => {
+    if (d.completedAt?.toMillis) return d.completedAt.toMillis();
+    if (d.completedAt?.seconds) return d.completedAt.seconds * 1000;
+    if (d.scheduledDate) return new Date(d.scheduledDate + "T12:00:00").getTime();
+    return 0;
+  };
+
+  completed.sort((a, b) => toTimestamp(b) - toTimestamp(a));
+  const latest = completed[0];
+  if (latest.scheduledDate) return dateOnly(latest.scheduledDate);
+  if (latest.completedAt?.toDate) return latest.completedAt.toDate().toLocaleDateString("pt-BR");
+  return null;
+}
+
 function sanitizeText(str = "") {
   return String(str)
     .normalize("NFD")
@@ -1583,7 +1601,8 @@ function showDeliveryForm(editId = null, data = null) {
         <label style="margin-bottom:0;">Família Selecionada
           <select id="sFam" required style="margin-bottom:0;"></select>
         </label>
-        <p id="dFamCount" class="small" style="margin-top:6px; color:#0369a1; font-weight:700;"></p>
+        <p id="dFamLastDelivery" class="small" style="margin-top:6px; color:#0f766e; font-weight:700;"></p>
+        <p id="dFamCount" class="small" style="margin-top:2px; color:#0369a1; font-weight:700;"></p>
       </div>
 
       <label>Motorista <select id="sMot" required><option value="">Selecione...</option>${sortedDrivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}</select></label>
@@ -1600,7 +1619,20 @@ function showDeliveryForm(editId = null, data = null) {
   const commSelect = $("dCommFilter");
   const searchInput = $("dFamSearch");
   const famSelect = $("sFam");
+  const famLastDelivery = $("dFamLastDelivery");
   const famCount = $("dFamCount");
+
+  const updateLastDeliveryInfo = () => {
+    const selectedId = famSelect.value;
+    if (!selectedId) {
+      famLastDelivery.textContent = "Última entrega realizada: selecione uma família";
+      return;
+    }
+    const lastDate = getLastCompletedDeliveryDate(selectedId);
+    famLastDelivery.textContent = lastDate
+      ? `✅ Última entrega realizada: ${lastDate}`
+      : "⏳ Sem entrega realizada até o momento";
+  };
 
   const populateFamilies = (selectedId = null) => {
     const commVal = commSelect.value;
@@ -1613,9 +1645,11 @@ function showDeliveryForm(editId = null, data = null) {
       return true;
     });
 
-    famSelect.innerHTML = `<option value="">Selecione...</option>` + filtered.map(h =>
-      `<option value="${h.id}" ${selectedId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)}</option>`
-    ).join("");
+    famSelect.innerHTML = `<option value="">Selecione...</option>` + filtered.map(h => {
+      const lastDate = getLastCompletedDeliveryDate(h.id);
+      const lastLabel = lastDate ? `Última entrega: ${lastDate}` : "Sem entrega realizada";
+      return `<option value="${h.id}" ${selectedId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)} (${lastLabel})</option>`;
+    }).join("");
 
     if (filtered.length === 1 && !selectedId && term.length > 0) {
       famSelect.value = filtered[0].id;
@@ -1623,6 +1657,7 @@ function showDeliveryForm(editId = null, data = null) {
     }
 
     famCount.textContent = `${filtered.length} ${filtered.length === 1 ? 'família encontrada' : 'famílias encontradas'}`;
+    updateLastDeliveryInfo();
   };
 
   populateFamilies(data?.householdId || null);
@@ -1636,6 +1671,7 @@ function showDeliveryForm(editId = null, data = null) {
   $("canD").onclick = closeModal;
 
   famSelect.onchange = e => {
+    updateLastDeliveryInfo();
     if (!editId) {
       const f = state.households.find(h => h.id === e.target.value);
       if (f && f.defaultLiters) $("sLit").value = f.defaultLiters;
