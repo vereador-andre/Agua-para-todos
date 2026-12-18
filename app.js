@@ -46,9 +46,11 @@ function getUniqueCommunities() {
   return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
 }
 
-function getLastCompletedDeliveryDate(householdId) {
+function getLastCompletedDeliveryInfo(householdId) {
   const completed = state.deliveries.filter(d => d.householdId === householdId && d.status === "completed");
-  if (completed.length === 0) return null;
+  if (completed.length === 0) {
+    return { dateStr: null, daysAgo: null, isOverdue: true };
+  }
 
   const toTimestamp = d => {
     if (d.completedAt?.toMillis) return d.completedAt.toMillis();
@@ -59,9 +61,15 @@ function getLastCompletedDeliveryDate(householdId) {
 
   completed.sort((a, b) => toTimestamp(b) - toTimestamp(a));
   const latest = completed[0];
-  if (latest.scheduledDate) return dateOnly(latest.scheduledDate);
-  if (latest.completedAt?.toDate) return latest.completedAt.toDate().toLocaleDateString("pt-BR");
-  return null;
+  const latestMs = toTimestamp(latest);
+  const daysAgo = latestMs ? Math.floor((Date.now() - latestMs) / (1000 * 60 * 60 * 24)) : null;
+
+  let dateStr = null;
+  if (latest.scheduledDate) dateStr = dateOnly(latest.scheduledDate);
+  else if (latest.completedAt?.toDate) dateStr = latest.completedAt.toDate().toLocaleDateString("pt-BR");
+
+  const isOverdue = daysAgo === null || daysAgo > 30;
+  return { dateStr, daysAgo, isOverdue };
 }
 
 function sanitizeText(str = "") {
@@ -1601,7 +1609,7 @@ function showDeliveryForm(editId = null, data = null) {
         <label style="margin-bottom:0;">Família Selecionada
           <select id="sFam" required style="margin-bottom:0;"></select>
         </label>
-        <p id="dFamLastDelivery" class="small" style="margin-top:6px; color:#0f766e; font-weight:700;"></p>
+        <p id="dFamLastDelivery" class="small" style="margin-top:6px; font-weight:700;"></p>
         <p id="dFamCount" class="small" style="margin-top:2px; color:#0369a1; font-weight:700;"></p>
       </div>
 
@@ -1625,13 +1633,21 @@ function showDeliveryForm(editId = null, data = null) {
   const updateLastDeliveryInfo = () => {
     const selectedId = famSelect.value;
     if (!selectedId) {
+      famLastDelivery.style.color = "#475569";
       famLastDelivery.textContent = "Última entrega realizada: selecione uma família";
       return;
     }
-    const lastDate = getLastCompletedDeliveryDate(selectedId);
-    famLastDelivery.textContent = lastDate
-      ? `✅ Última entrega realizada: ${lastDate}`
-      : "⏳ Sem entrega realizada até o momento";
+    const info = getLastCompletedDeliveryInfo(selectedId);
+    if (!info.dateStr) {
+      famLastDelivery.style.color = "#dc2626";
+      famLastDelivery.textContent = "🔴 Sem entrega realizada até o momento (Prioridade)";
+    } else if (info.isOverdue) {
+      famLastDelivery.style.color = "#dc2626";
+      famLastDelivery.textContent = `🔴 Última entrega: ${info.dateStr} (${info.daysAgo} dias atrás — mais de 30 dias)`;
+    } else {
+      famLastDelivery.style.color = "#0f766e";
+      famLastDelivery.textContent = `✅ Última entrega realizada: ${info.dateStr} (${info.daysAgo} dias atrás)`;
+    }
   };
 
   const populateFamilies = (selectedId = null) => {
@@ -1646,9 +1662,14 @@ function showDeliveryForm(editId = null, data = null) {
     });
 
     famSelect.innerHTML = `<option value="">Selecione...</option>` + filtered.map(h => {
-      const lastDate = getLastCompletedDeliveryDate(h.id);
-      const lastLabel = lastDate ? `Última entrega: ${lastDate}` : "Sem entrega realizada";
-      return `<option value="${h.id}" ${selectedId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)} (${lastLabel})</option>`;
+      const info = getLastCompletedDeliveryInfo(h.id);
+      const optionStyle = info.isOverdue ? `style="color:#dc2626; font-weight:700;"` : "";
+      const lastLabel = !info.dateStr
+        ? "🔴 Sem entrega realizada"
+        : info.isOverdue
+          ? `🔴 Última: ${info.dateStr} • ${info.daysAgo} dias`
+          : `Última: ${info.dateStr}`;
+      return `<option value="${h.id}" ${optionStyle} ${selectedId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)} (${lastLabel})</option>`;
     }).join("");
 
     if (filtered.length === 1 && !selectedId && term.length > 0) {
@@ -1656,7 +1677,8 @@ function showDeliveryForm(editId = null, data = null) {
       if (!editId && filtered[0].defaultLiters) $("sLit").value = filtered[0].defaultLiters;
     }
 
-    famCount.textContent = `${filtered.length} ${filtered.length === 1 ? 'família encontrada' : 'famílias encontradas'}`;
+    const overdueCount = filtered.filter(h => getLastCompletedDeliveryInfo(h.id).isOverdue).length;
+    famCount.textContent = `${filtered.length} ${filtered.length === 1 ? 'família encontrada' : 'famílias encontradas'} (${overdueCount} em vermelho • +30 dias ou sem entrega)`;
     updateLastDeliveryInfo();
   };
 
