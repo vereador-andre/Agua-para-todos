@@ -1060,7 +1060,6 @@ function renderDynamicRecords() {
       "name"
     );
 
-    // Agrupar famílias por comunidade em ordem alfabética
     const groupedByComm = {};
     filteredHouseholds.forEach(h => {
       const comm = sanitizeText(h.community || "SEM COMUNIDADE").trim();
@@ -1353,11 +1352,9 @@ function showHouseholdForm(editId = null, data = null) {
       return alert("A senha deve conter exatamente 6 números.");
     }
 
-    // Trava 1: Telefone duplicado
     const existsPhone = state.households.some(h => normalizePhone(h.phone) === cleanPhone && h.id !== editId);
     if (existsPhone) return alert("⚠️ Já existe uma família cadastrada com este telefone!");
 
-    // Trava 2: Mesmo Nome e Mesmo Endereço duplicados
     const existsNameAndAddr = state.households.some(h => 
       h.id !== editId &&
       sanitizeText(h.name || "").trim() === name &&
@@ -1560,14 +1557,35 @@ function showVehicleForm(editId = null, data = null) {
 }
 
 function showDeliveryForm(editId = null, data = null) {
+  const communities = getUniqueCommunities();
   const sortedHouseholds = sortAlpha(state.households, "name");
   const sortedDrivers = sortAlpha(state.drivers, "name");
   const sortedVehicles = sortAlpha(state.vehicles, "plate");
 
+  const initialHousehold = data?.householdId ? state.households.find(h => h.id === data.householdId) : null;
+  const initialComm = initialHousehold ? sanitizeText(initialHousehold.community || "").trim() : sanitizeText(data?.community || "").trim();
+
   openModal(`
     <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">🌊 ${editId ? 'Editar' : 'Programar'} Entrega</h2>
     <form id="dForm">
-      <label>Família <select id="sFam" required><option value="">Selecione...</option>${sortedHouseholds.map(h => `<option value="${h.id}" ${data?.householdId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)}</option>`).join("")}</select></label>
+      <div style="background:#f8fafc; border:1px solid var(--border); padding:12px; border-radius:12px; margin-bottom:12px;">
+        <label style="font-size:12px; color:var(--primary);">📍 Filtrar por Comunidade
+          <select id="dCommFilter" style="margin-bottom:8px;">
+            <option value="">Todas as Comunidades (${communities.length})</option>
+            ${communities.map(c => `<option value="${esc(c)}" ${initialComm === c ? 'selected' : ''}>📍 ${esc(c)}</option>`).join("")}
+          </select>
+        </label>
+
+        <label style="font-size:12px; color:var(--primary);">🔍 Buscar Família pelo Nome
+          <input id="dFamSearch" type="text" placeholder="Digite o nome da família para filtrar..." style="margin-bottom:8px;">
+        </label>
+
+        <label style="margin-bottom:0;">Família Selecionada
+          <select id="sFam" required style="margin-bottom:0;"></select>
+        </label>
+        <p id="dFamCount" class="small" style="margin-top:6px; color:#0369a1; font-weight:700;"></p>
+      </div>
+
       <label>Motorista <select id="sMot" required><option value="">Selecione...</option>${sortedDrivers.map(m => `<option value="${esc(m.name)}" ${data?.driverName === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join("")}</select></label>
       <label>Veículo <select id="sVei" required><option value="">Selecione...</option>${sortedVehicles.map(v => `<option value="${esc(v.plate)}" ${data?.vehiclePlate === v.plate ? 'selected' : ''}>${esc(v.plate)}</option>`).join("")}</select></label>
       <label>Data Prevista <input id="sDate" type="date" value="${data?.scheduledDate || ''}" required></label>
@@ -1578,9 +1596,46 @@ function showDeliveryForm(editId = null, data = null) {
       </div>
     </form>
   `);
+
+  const commSelect = $("dCommFilter");
+  const searchInput = $("dFamSearch");
+  const famSelect = $("sFam");
+  const famCount = $("dFamCount");
+
+  const populateFamilies = (selectedId = null) => {
+    const commVal = commSelect.value;
+    const term = sanitizeText(searchInput.value || "").trim();
+
+    const filtered = sortedHouseholds.filter(h => {
+      const hComm = sanitizeText(h.community || "").trim();
+      if (commVal && hComm !== commVal) return false;
+      if (term && !sanitizeText(h.name || "").includes(term) && !sanitizeText(h.address || "").includes(term)) return false;
+      return true;
+    });
+
+    famSelect.innerHTML = `<option value="">Selecione...</option>` + filtered.map(h =>
+      `<option value="${h.id}" ${selectedId === h.id ? 'selected' : ''}>${esc(h.name)} - ${esc(h.community)}</option>`
+    ).join("");
+
+    if (filtered.length === 1 && !selectedId && term.length > 0) {
+      famSelect.value = filtered[0].id;
+      if (!editId && filtered[0].defaultLiters) $("sLit").value = filtered[0].defaultLiters;
+    }
+
+    famCount.textContent = `${filtered.length} ${filtered.length === 1 ? 'família encontrada' : 'famílias encontradas'}`;
+  };
+
+  populateFamilies(data?.householdId || null);
+
+  commSelect.onchange = () => populateFamilies(famSelect.value || null);
+  searchInput.oninput = (e) => {
+    attachUppercaseNoAccent(e.target);
+    populateFamilies(null);
+  };
+
   $("canD").onclick = closeModal;
 
-  $("sFam").onchange = e => {
+  famSelect.onchange = e => {
     if (!editId) {
       const f = state.households.find(h => h.id === e.target.value);
       if (f && f.defaultLiters) $("sLit").value = f.defaultLiters;
@@ -1589,7 +1644,9 @@ function showDeliveryForm(editId = null, data = null) {
 
   $("dForm").onsubmit = async e => {
     e.preventDefault();
-    const f = state.households.find(h => h.id === $("sFam").value);
+    const f = state.households.find(h => h.id === famSelect.value);
+    if (!f) return alert("Selecione uma família válida.");
+
     const payload = {
       householdId: f.id, 
       recipientName: f.name, 
@@ -1599,7 +1656,7 @@ function showDeliveryForm(editId = null, data = null) {
       vehiclePlate: $("sVei").value,
       scheduledDate: $("sDate").value, 
       plannedLiters: Number($("sLit").value),
-      status: "scheduled"
+      status: data?.status || "scheduled"
     };
 
     try {
